@@ -1,7 +1,5 @@
 # Mercado Tycoon — Simulador de Supermercado
 
-Protótipo de jogo web 2D desenvolvido com Phaser 4.2.1, TypeScript e Vite (versão 0.7.11). O mapa é construído por código com elementos independentes e utiliza os sprites de NPC enviados como referência.
-
 ## Executar localmente
 
 **Requisitos:** Node.js 20.19+ ou 22.12+ e npm.
@@ -22,12 +20,6 @@ npm run preview
 
 O conteúdo de produção será gerado em `dist/` e pode ser publicado na Vercel como projeto Vite.
 
-## Catálogo por setor
-
-Cada setor contém três produtos independentes. Ao clicar em uma prateleira durante a preparação, o painel lateral mostra os três produtos daquele setor. Cada produto possui preço de venda, estoque, limite de estoque e custo de reposição próprios.
-
-O preço digitado é aplicado automaticamente quando o campo perde o foco ou quando Enter é pressionado. Os botões `−10%` e `+10%` diminuem ou aumentam o preço de venda em 10%. A reposição permite informar a quantidade desejada e visualizar o custo total antes da confirmação; também há um atalho para repor até 10 unidades.
-
 | Setor | Produtos | Desbloqueio |
 |---|---|---|
 | Hortifruti | Banana, Tomate, Alface | Inicial |
@@ -44,8 +36,6 @@ O preço digitado é aplicado automaticamente quando o campo perde o foco ou qua
 Os itens essenciais começam com estoque. As demais seções ficam bloqueadas até a compra da melhoria correspondente; ao desbloquear, cada produto recebe 12 unidades iniciais.
 
 ## Clientes e decisão de compra
-
-Cada cliente recebe orçamento, limiar de exigência e uma lista aleatória de 3 a 8 produtos individuais entre os SKUs dos setores desbloqueados.
 
 O NPC caminha até o setor do produto escolhido e toma a decisão de compra usando o preço e a necessidade daquele SKU:
 
