@@ -1,6 +1,6 @@
 # Mercado Tycoon — Simulador de Supermercado
 
-Protótipo de jogo web 2D desenvolvido com **Phaser 4.2.1, TypeScript e Vite** (versão 0.8.0). O mapa é construído por código com elementos independentes e utiliza os sprites de NPC enviados como referência.
+Protótipo de jogo web 2D desenvolvido com **Phaser 4.2.1, TypeScript e Vite** (versão 1.0.0). O mapa é construído por código com elementos independentes e utiliza os sprites de NPC enviados como referência.
 
 ## Executar localmente
 
@@ -22,6 +22,19 @@ npm run preview
 
 O conteúdo de produção será gerado em `dist/` e pode ser publicado na Vercel como projeto Vite.
 
+## Novidades 1.0.0 — interface de jogo em tela cheia
+
+- Mapa de 768 × 512 unidades lógicas, alinhado em dez setores, com corredores, depósito e caixas à frente. Coordenadas do cenário, áreas de toque e obstáculos vêm de `src/game/layout.ts`.
+- A interface ocupa toda a janela. No notebook, a planta inteira aparece inicialmente; no celular em retrato, arraste para explorar a planta ampliada. Use **Mapa** para enquadrar tudo, **−/+** para zoom e **⛶** para tela cheia quando o navegador permitir. Não há painel lateral permanente.
+- Toque em uma gôndola para abrir o catálogo ou use Produtos. O menu Estoque abre o depósito; Melhorias permite contratar caixas e liberar setores; Registro mostra eventos. Feche qualquer menu com ×. As abas são HTML sobreposto ao canvas, permitindo teclado e controles de toque nativos.
+- Cestas de pixel art transparentes, cinco estados visuais (vazia até cheia). Clientes pegam a cesta na entrada, carregam-na junto à mão durante as compras e a devolvem antes de sair. Produtos abandonados retornam ao estoque; compras pagas não são devolvidas.
+- A mulher de avental agora é exclusivamente operadora do caixa. Terminais independentes e animações de atendimento com passagem de mercadoria.
+- Estoque de reserva por SKU (120 unidades), independente da gôndola (40 unidades). Comprar mercadoria para a reserva debita o custo uma única vez; transferir não debita novamente. Compras e transferências manuais ficam disponíveis na preparação.
+- Repositor contratado por ¤ 240, com salário diário de ¤ 60. Durante o expediente ele busca produtos com até 8 unidades na gôndola, transporta até 12 por viagem, retorna ao depósito e repete conforme disponibilidade. A quantidade na gôndola é representada visualmente.
+- Validação: `npm test` (rotas, economia, estoque, três dias), `npm run build`. A interface foi testada em Chromium com viewport desktop e mobile emulado; aparelhos físicos ainda precisam ser validados.
+
+As regras econômicas e os preços iniciais da versão anterior foram preservados, exceto pelos novos parâmetros de estoque e repositor descritos acima.
+
 ## Novidades 0.8.0
 
 - Celular: toque direto nos móveis, seletor de setores, salto para o catálogo e botão de retorno ao mapa. Preços e estoque continuam editáveis somente na preparação.
@@ -33,7 +46,7 @@ O conteúdo de produção será gerado em `dist/` e pode ser publicado na Vercel
 
 ## Catálogo por setor — versão 0.7.0
 
-Cada setor contém **três produtos independentes**. Ao tocar ou clicar em uma prateleira, o painel lateral mostra os três produtos daquele setor. Cada produto possui preço de venda, estoque, limite de estoque e custo de reposição próprios. O preço digitado é aplicado automaticamente quando o campo perde o foco (ou quando Enter é pressionado). O botão ↑10% aplica um reajuste rápido de 10%, e o botão + repõe até 10 unidades de cada SKU separadamente.
+Cada setor contém **três produtos independentes**. Ao tocar ou clicar em uma prateleira, um painel temporário sobre o jogo mostra os três produtos daquele setor. Cada produto possui preço de venda, estoque, limite de estoque e custo de reposição próprios. O preço digitado é aplicado automaticamente quando o campo perde o foco (ou quando Enter é pressionado). O botão ↑10% aplica um reajuste rápido de 10%, e o botão + repõe até 10 unidades de cada SKU separadamente.
 
 | Setor | Produtos | Desbloqueio |
 |---|---|---|

@@ -2,7 +2,8 @@ import Phaser from 'phaser';
 import { MarketManager, type MarketItem, type ShelfProduct } from '../../systems/economy/MarketManager';
 import { AStarGrid, type Point2D } from '../../systems/navigation/AStarGrid';
 
-const MAP_ORIGIN = 64;
+import { MAP_WIDTH, MAP_HEIGHT, ENTRANCE, SPAWNS as ENTRANCE_SPAWNS, BASKETS as BASKET_PICKUP_POINTS, CHECKOUTS, STOCK_ROOM, STOCK_DOOR, queuePoint, QUEUE_CAPACITY } from '../layout';
+const MAP_ORIGIN = 0;
 // 5,5x deixa o expediente mais legível: 4 minutos simulados duram cerca de 44 s reais.
 // O mesmo multiplicador é aplicado ao relógio, deslocamento e atendimento.
 const SIMULATION_SPEED = 5.5;
@@ -16,27 +17,15 @@ const NPC_SPAWN = {
   retryDelay: 1.0,
 } as const;
 const NPC_KEYS = [
-  'cliente_avental', 'cliente_executivo', 'cliente_capacete', 'cliente_azul', 'cliente_mochila',
+  'cliente_executivo', 'cliente_capacete', 'cliente_azul', 'cliente_mochila',
   'entregador', 'cliente_idoso', 'cliente_bone', 'cliente_jaleco', 'cliente_oculos',
 ];
-const ENTRANCE: Point2D = { x: 256, y: 480 };
-// Três posições distintas evitam que clientes recém-criados nasçam sobrepostos.
-const ENTRANCE_SPAWNS: Point2D[] = [
-  { x: 224, y: 480 },
-  { x: 256, y: 480 },
-  { x: 288, y: 480 },
-];
-const CHECKOUTS = [
-  // Estações alinhadas em uma área própria, com o ponto de pagamento logo à frente do balcão.
-  { cashierX: 348, cashierY: 142, service: { x: 348, y: 178 } },
-  { cashierX: 420, cashierY: 142, service: { x: 420, y: 178 } },
-];
-
 interface Customer {
   id: number;
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Ellipse;
   bubble: Phaser.GameObjects.Text | null;
+  basket: Phaser.GameObjects.Image;
   basketItems: string[];
   browseTimer: number;
   key: string;
@@ -45,7 +34,7 @@ interface Customer {
   path: Point2D[];
   pathIndex: number;
   speed: number;
-  state: 'shopping' | 'queue' | 'leaving';
+  state: 'gettingBasket' | 'shopping' | 'queue' | 'returningBasket' | 'leaving';
   interests: string[];
   interestIndex: number;
   budget: number;
@@ -79,11 +68,15 @@ export class MarketScene extends Phaser.Scene {
   private daySpawnTarget = 0;
   private daySpawned = 0;
   private uiTimer = 0;
+  private stockVisualSignature = "";
   private readonly queueToleranceSeconds = 65;
   private dialoguesEnabled = true;
   private dialogueCooldown = 0;
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   private readonly cashierLights: Phaser.GameObjects.Arc[] = [];
+  private readonly cashierActors: Phaser.GameObjects.Sprite[] = [];
+  private readonly scannerParcels: Phaser.GameObjects.Image[] = [];
+  private worker: {sprite:Phaser.GameObjects.Sprite;parcel:Phaser.GameObjects.Image;x:number;y:number;path:Point2D[];index:number;job:string|null;phase:"idle"|"out"|"back";timer:number}|null=null;
   private readonly cashierVisuals: Phaser.GameObjects.Container[] = [];
 
   constructor(market: MarketManager) {
@@ -96,7 +89,10 @@ export class MarketScene extends Phaser.Scene {
       this.load.image(key, `/assets/npcs/${key}.png`);
       this.load.spritesheet(`${key}_walk`, `/assets/npcs/${key}_walk.png`, { frameWidth:64, frameHeight:64 });
     }
-    this.load.image('checkout_station', '/assets/checkout/cashier_station.png');
+    for(let i=0;i<5;i++) this.load.image(`basket_${i}`, `/assets/props/basket_${i}.png`);
+    for(const key of ['cashier','stocker','terminal','parcel']) this.load.image(key, `/assets/props/${key}.png`);
+    this.load.spritesheet('cashier_scan','/assets/props/cashier_scan.png',{frameWidth:64,frameHeight:64});
+    this.load.spritesheet('stocker_walk','/assets/props/stocker_walk.png',{frameWidth:64,frameHeight:64});
   }
 
   create(): void {
@@ -105,6 +101,8 @@ export class MarketScene extends Phaser.Scene {
     this.shelfGraphics = this.add.graphics().setDepth(2);
     this.refreshShelfGraphics();
     for (const key of NPC_KEYS) this.anims.create({ key:`${key}-walk`, frames:this.anims.generateFrameNumbers(`${key}_walk`, {start:0,end:7}), frameRate:12, repeat:-1 });
+    this.anims.create({key:'cashier-work',frames:this.anims.generateFrameNumbers('cashier_scan',{start:0,end:3}),frameRate:5,repeat:-1});
+    this.anims.create({key:'stocker-walk',frames:this.anims.generateFrameNumbers('stocker_walk',{start:0,end:7}),frameRate:10,repeat:-1});
     this.selectionGraphics = this.add.graphics().setDepth(5);
     this.drawSelection();
     this.syncLanes();
@@ -155,10 +153,17 @@ export class MarketScene extends Phaser.Scene {
       if (this.market.elapsedSeconds >= this.market.dayDurationSeconds) this.market.beginClosing();
     }
 
+    this.cashierActors.forEach((actor,i)=>{
+      const busy=!!this.laneQueues[i]?.[0]?.serviceStarted;
+      if(busy && !this.reducedMotion){if(!actor.anims.isPlaying)actor.play('cashier-work');}
+      else if(actor.anims.isPlaying){actor.stop();actor.setTexture('cashier');}
+      const parcel=this.scannerParcels[i]; if(parcel){parcel.setVisible(busy);parcel.setPosition(CHECKOUTS[i].cashierX-22+(this.reducedMotion?0:((_time%650)/650)*33),CHECKOUTS[i].cashierY-26);}
+    });
+    this.updateWorker(simDt);
     this.moveCustomers(simDt);
     this.processQueues(simDt);
 
-    if (this.market.phase === 'closing' && this.customers.length === 0) {
+    if (this.market.phase === 'closing' && this.customers.length === 0 && (!this.worker || this.worker.phase === 'idle')) {
       this.market.finishDay();
       this.game.events.emit('refresh-ui');
     }
@@ -166,6 +171,8 @@ export class MarketScene extends Phaser.Scene {
     this.uiTimer += realDt;
     if (this.uiTimer >= 0.35) {
       this.uiTimer = 0;
+      const signature=this.market.shelves.map(s=>s.products.map(p=>p.stock).join(',')).join('|');
+      if(this.shelfGraphics&&signature!==this.stockVisualSignature){this.stockVisualSignature=signature;this.shelfGraphics.clear();this.drawProductShelves(this.shelfGraphics);}
       this.game.events.emit('refresh-ui');
     }
   }
@@ -188,63 +195,30 @@ export class MarketScene extends Phaser.Scene {
   // ---------------------------------------------------------------------------
 
   private drawStoreEnvironment(): void {
-    const g = this.add.graphics().setDepth(0);
-
-    // Base externa e moldura verde do estabelecimento.
-    this.rect(g, 5, 8, 502, 500, 0x17251f);
-    this.rect(g, 9, 12, 494, 492, 0x397b36);
-    this.rect(g, 14, 17, 484, 482, 0x70bf4e);
-    this.rect(g, 20, 34, 472, 458, 0xd8bd98);
-
-    // Piso quadriculado em tons quentes, com rejunte pixelado.
-    for (let y = 35, row = 0; y < 492; y += 32, row += 1) {
-      for (let x = 21, col = 0; x < 492; x += 32, col += 1) {
-        const color = (row + col) % 2 === 0 ? 0xe7d8be : 0xe1ceb0;
-        this.rect(g, x, y, Math.min(32, 492 - x), Math.min(32, 492 - y), color);
-        this.outline(g, x, y, Math.min(32, 492 - x), Math.min(32, 492 - y), 0xc5a783, 0.72);
-        this.rect(g, x + 2, y + 2, 2, 2, 0xf2e2c9, 0.65);
-      }
+    const g=this.add.graphics().setDepth(0);
+    this.rect(g,0,0,MAP_WIDTH,MAP_HEIGHT,0x203b35);
+    this.rect(g,10,8,748,494,0x305d4b);
+    this.rect(g,20,30,728,462,0xded8c2);
+    for(let y=32;y<492;y+=32)for(let x=20;x<748;x+=32){const w=Math.min(32,748-x),h=Math.min(32,492-y);this.rect(g,x,y,w,h,((x+y-52)/32)%2===0?0xeee6d1:0xe6ddc7);this.outline(g,x,y,w,h,0xb7ad94,.45);}
+    this.rect(g,10,8,748,24,0x284f43);this.rect(g,10,8,748,5,0x76a76d);
+    this.rect(g,10,32,10,460,0x315b49);this.rect(g,748,32,10,460,0x315b49);
+    this.rect(g,10,492,320,10,0x315b49);this.rect(g,438,492,320,10,0x315b49);
+    this.add.text(384,19,'M E R C A D O   T Y C O O N',{fontFamily:'Arial',fontSize:'12px',fontStyle:'bold',color:'#f6edce'}).setOrigin(.5).setDepth(2);
+    // Corredores, entrada e zonas de atendimento.
+    for(const x of [265,503])for(let y=180;y<393;y+=24)this.rect(g,x,y,3,10,0xb8ad94,.65);
+    this.rect(g,330,476,108,20,0x395d4a);this.rect(g,336,480,96,12,0xe1b560);
+    this.add.text(384,486,'ENTRADA / SAÍDA',{fontFamily:'Arial',fontSize:'9px',color:'#52391d',fontStyle:'bold'}).setOrigin(.5).setDepth(2);
+    for(const x of [334,434]){
+      this.rect(g,x-22,426,44,12,0x56756c);this.outline(g,x-22,426,44,12,0x2b5048);
+      for(const off of [-14,0,14])this.add.image(x+off,429,'basket_0').setDisplaySize(18,15).setDepth(3);
+      this.add.text(x,416,'CESTAS',{fontFamily:'Arial',fontSize:'9px',color:'#355c50',fontStyle:'bold'}).setOrigin(.5).setDepth(3);
     }
-
-    // Paredes internas e acabamento superior.
-    this.rect(g, 14, 12, 484, 23, 0x315b32);
-    this.rect(g, 14, 12, 484, 6, 0x8ed35b);
-    this.rect(g, 14, 18, 484, 5, 0x4b913d);
-    this.rect(g, 14, 20, 13, 474, 0x2b6032);
-    this.rect(g, 485, 20, 13, 474, 0x2b6032);
-    this.rect(g, 14, 486, 186, 17, 0x2f6334);
-    this.rect(g, 312, 486, 186, 17, 0x2f6334);
-    this.rect(g, 20, 486, 180, 5, 0x7ac34c);
-    this.rect(g, 312, 486, 180, 5, 0x7ac34c);
-
-    // Entrada principal e tapete.
-    this.rect(g, 204, 480, 104, 25, 0x263b2e);
-    this.rect(g, 210, 484, 92, 16, 0xc58a36);
-    this.rect(g, 214, 487, 84, 10, 0xf2b74e);
-    this.rect(g, 222, 490, 68, 3, 0xd88e32);
-    this.add.text(MAP_ORIGIN + 256, MAP_ORIGIN + 493, 'ENTRADA', {
-      fontFamily: 'Arial, sans-serif', fontSize: '7px', color: '#694719', fontStyle: 'bold',
-    }).setOrigin(0.5).setDepth(2);
-
-    // Detalhes de arquitetura, sem alterar as áreas caminháveis.
-    for (const x of [34, 150, 266, 382]) {
-      this.rect(g,x,23,88,9,0x203e34);
-      this.rect(g,x+3,25,82,4,0x80b7ad);
-      this.rect(g,x+43,24,2,6,0x355e55);
-    }
-    for (const x of [30, 470]) {
-      this.rect(g,x,469,12,11,0x8c6545);
-      this.rect(g,x+2,464,8,8,0x3e784b);
-      this.rect(g,x-1,460,7,8,0x66a65a);
-      this.rect(g,x+7,461,7,7,0x4e8c4d);
-    }
-    // Faixa de circulação e sinalização de saída.
-    for (let y=198;y<454;y+=24) this.rect(g,275,y,2,10,0xb49a76,.6);
-    this.add.text(MAP_ORIGIN+256,MAP_ORIGIN+13,'M E R C A D O   T Y C O O N',{fontFamily:'Arial',fontSize:'8px',fontStyle:'bold',color:'#fff5d8'}).setOrigin(.5).setDepth(1);
-    // Setores desenhados a partir do catálogo; a parede superior permanece contínua,
-    // sem porta ou identificação de STAFF.
-    // As antigas marcações de piso dos caixas foram removidas para não deixar
-    // sombras/retângulos na posição anterior das estações.
+    for(const c of CHECKOUTS){this.rect(g,c.rect.x-8,400,c.rect.width+16,82,0xc9d5c4,.7);this.outline(g,c.rect.x-8,400,c.rect.width+16,82,0x879b87);}
+    const r=STOCK_ROOM;
+    this.rect(g,r.x,r.y,r.width,r.height,0x4d6964);this.rect(g,r.x+5,r.y+5,r.width-10,r.height-10,0xc8bc9e);
+    for(const y of [62,90,116])for(const x of [618,645,672,699,724])this.add.image(x,y,'parcel').setDisplaySize(19,17).setDepth(3);
+    this.rect(g,654,136,32,10,0x1e524c);this.add.text(670,46,'ESTOQUE',{fontFamily:'Arial',fontSize:'12px',fontStyle:'bold',color:'#fff5d4',backgroundColor:'#34564e',padding:{x:5,y:3}}).setOrigin(.5).setDepth(4);
+    this.add.text(670,151,'ACESSO',{fontFamily:'Arial',fontSize:'8px',color:'#375b53',fontStyle:'bold'}).setOrigin(.5).setDepth(3);
   }
 
   private drawProductShelves(g: Phaser.GameObjects.Graphics): void {
@@ -270,44 +244,23 @@ export class MarketScene extends Phaser.Scene {
         congelados: 'CARNES E AVES',
         sorvetes: 'SORVETERIA',
       };
-      const labelText = shelf.unlocked ? labels[shelf.id] : `${labels[shelf.id]}\nBLOQUEADO`;
-      // As placas ficam na faixa da parede imediatamente acima do móvel.
-      // A placa de Laticínios usa o centro do próprio expositor e largura automática:
-      // assim não sobra uma etiqueta solta no corredor nem ocorre corte por largura fixa.
-      const isDairyLabel = shelf.id === 'iogurte';
-      const labelX = shelf.id === 'congelados'
-        ? shelf.rect.x + shelf.rect.width / 2 + 36
-        : shelf.rect.x + shelf.rect.width / 2;
-      const labelY = shelf.rect.y - (isDairyLabel ? 2 : 4);
-
-      const label = this.add.text(
-        MAP_ORIGIN + labelX,
-        MAP_ORIGIN + labelY,
-        labelText,
-        {
-          fontFamily: 'Arial, sans-serif',
-          fontSize: isDairyLabel ? '6px' : '7px',
-          color: shelf.unlocked ? '#fff8e8' : '#f2d6a7',
-          align: 'center',
-          fontStyle: 'bold',
-          backgroundColor: shelf.unlocked ? '#36505a' : '#44382f',
-          padding: { x: isDairyLabel ? 4 : 5, y: isDairyLabel ? 2 : 3 },
-          stroke: '#1d2b2d',
-          strokeThickness: 1,
-          resolution: 3,
-        },
-      ).setOrigin(0.5, 1).setDepth(6);
+      const labelText = labels[shelf.id].replace(/\n/g,' ') + (shelf.unlocked ? '' : ' · 🔒');
+      const label = this.add.text(shelf.rect.x+shelf.rect.width/2,shelf.rect.y-5,labelText,{
+        fontFamily:'Arial, sans-serif',fontSize:'9px',fontStyle:'bold',color:shelf.unlocked?'#fff8e8':'#f2d6a7',align:'center',
+        backgroundColor:shelf.unlocked?'#36585a':'#554537',padding:{x:4,y:3},wordWrap:{width:shelf.rect.width-12},resolution:2,
+      }).setOrigin(.5,1).setDepth(6);
       this.shelfLockLabels.push(label);
     }
   }
 
   private drawShelfFixture(g: Phaser.GameObjects.Graphics, shelf: ShelfProduct): void {
     const { x, y, width: w, height: h } = shelf.rect;
-    if (['padaria', 'iogurte', 'congelados', 'sorvetes'].includes(shelf.id)) {
+    if (['padaria', 'iogurte', 'sorvetes'].includes(shelf.id)) {
       this.drawSpecialShelfFixture(g, shelf);
       return;
     }
     const palettes: Record<string, number[]> = {
+      congelados: [0xc45b53,0x9f3f3a,0xe3b18c,0x734b42],
       biscoitos: [0xd39a4d, 0xc45e42, 0x6e9b57, 0xe1bd60],
       sucos: [0x4e9cb7, 0xe2a54d, 0x70a55c, 0x9a6ab2],
       frutas: [0xc64e3e, 0xe2aa3b, 0x6b9c4e, 0x83ae56],
@@ -337,6 +290,7 @@ export class MarketScene extends Phaser.Scene {
       this.rect(g, x + 5, rowY + usableH / rowCount - 3, w - 10, 3, 0xdda65d);
       const count = shelf.id === 'frutas' ? 8 : 10;
       for (let col = 0; col < count; col += 1) {
+        if(col>=Math.min(count,Math.ceil(shelf.products[row%3].stock/2)))continue;
         const cellW = (w - 18) / count;
         const itemX = x + 8 + col * cellW;
         const color = colors[(col + row * 2) % colors.length];
@@ -402,7 +356,7 @@ export class MarketScene extends Phaser.Scene {
         }
       }
     } else {
-      const rowCount = shelf.id === 'padaria' ? 3 : 2;
+      const rowCount = 3;
       const columns = shelf.id === 'padaria' ? 4 : shelf.id === 'sorvetes' ? 5 : 6;
       const innerW = w - 16;
       const innerH = h - 17;
@@ -410,6 +364,7 @@ export class MarketScene extends Phaser.Scene {
         const rowY = y + 8 + row * (innerH / rowCount);
         this.rect(g, x + 6, rowY + innerH / rowCount - 2, w - 12, 2, shelf.id === 'padaria' ? 0x9c6639 : 0x4e8191);
         for (let col = 0; col < columns; col += 1) {
+          if(col>=Math.min(columns,Math.ceil(shelf.products[row%3].stock/3)))continue;
           const cellW = innerW / columns;
           const itemX = x + 8 + col * cellW;
           const color = palette[(row * 2 + col) % palette.length];
@@ -459,31 +414,17 @@ export class MarketScene extends Phaser.Scene {
   // Caixas: o modelo enviado mostra a operadora sentada atrás do balcão.
   // ---------------------------------------------------------------------------
 
-  private createCheckoutLaneVisual(laneIndex: number): void {
-    const checkout = CHECKOUTS[laneIndex];
-    if (!checkout) return;
-    const visual = this.add.container(0, 0).setDepth(MAP_ORIGIN + 178);
-    const station = this.add.image(
-      MAP_ORIGIN + checkout.cashierX,
-      MAP_ORIGIN + checkout.cashierY,
-      'checkout_station',
-    ).setOrigin(0.5);
-    // Calcula a altura pela proporção original: nunca estica o modelo enviado.
-    const displayWidth = 68;
-    station.setDisplaySize(displayWidth, displayWidth * station.height / station.width);
-    const label = this.add.text(
-      MAP_ORIGIN + checkout.cashierX,
-      MAP_ORIGIN + 106,
-      `CAIXA ${laneIndex + 1}`,
-      {
-        fontFamily: 'Arial, sans-serif', fontSize: '7px', color: '#34414b', fontStyle: 'bold',
-        backgroundColor: '#fff0cd', padding: { x: 3, y: 2 },
-      },
-    ).setOrigin(0.5);
-    const light = this.add.circle(MAP_ORIGIN+checkout.cashierX+29,MAP_ORIGIN+108,3,0x71817b).setStrokeStyle(1,0x243b35);
-    this.cashierLights.push(light);
-    visual.add([station, label, light]);
-    this.cashierVisuals.push(visual);
+  private createCheckoutLaneVisual(laneIndex:number):void {
+    const c=CHECKOUTS[laneIndex];if(!c)return;
+    const g=this.add.graphics(); const r=c.rect;
+    this.rect(g,r.x,r.y,r.width,26,0x263f44);this.rect(g,r.x+2,r.y+2,r.width-4,18,0x7f9290);this.rect(g,r.x+4,r.y+4,40,14,0x465d5f);this.rect(g,r.x+45,r.y+4,25,14,0xb8c6bb);
+    const actor=this.add.sprite(c.cashierX+13,c.cashierY,'cashier').setOrigin(.5,1).setScale(.66);
+    const terminal=this.add.image(c.cashierX-10,c.cashierY-23,'terminal').setDisplaySize(19,18);
+    const parcel=this.add.image(c.cashierX-24,c.cashierY-26,'parcel').setDisplaySize(12,10).setVisible(false);
+    const label=this.add.text(c.cashierX,399,`CAIXA ${laneIndex+1}`,{fontFamily:'Arial',fontSize:'9px',fontStyle:'bold',color:'#fff6dc',backgroundColor:'#36585a',padding:{x:4,y:2}}).setOrigin(.5);
+    const light=this.add.circle(c.cashierX+30,399,3,0x71817b).setStrokeStyle(1,0x243b35);
+    const visual=this.add.container(0,0,[g,actor,terminal,parcel,label,light]).setDepth(475);
+    this.cashierActors.push(actor);this.scannerParcels.push(parcel);this.cashierLights.push(light);this.cashierVisuals.push(visual);
   }
 
   private onMarketOpened(): void {
@@ -496,6 +437,7 @@ export class MarketScene extends Phaser.Scene {
   private resetSimulation(): void {
     for (const customer of [...this.customers]) this.removeCustomer(customer);
     this.customers.splice(0, this.customers.length);
+    if(this.worker){this.worker.sprite.destroy();this.worker.parcel.destroy();this.worker=null;}
     this.laneQueues = [[]];
     this.dialogueCooldown = 0;
     this.spawnTimer = 0;
@@ -517,11 +459,32 @@ export class MarketScene extends Phaser.Scene {
     this.cashierVisuals.forEach((visual, index) => visual.setVisible(index < this.market.checkoutLanes));
   }
 
-  private spawnCustomer(): boolean {
-    // Os NPCs não têm colisão entre si; os três pontos só distribuem as entradas.
-    const spawnPoint = ENTRANCE_SPAWNS[(this.nextCustomerId - 1) % ENTRANCE_SPAWNS.length];
+  private createBasketVisual(x:number,y:number): Phaser.GameObjects.Image {
+    return this.add.image(x,y,'basket_0').setOrigin(.5,.12).setDisplaySize(19,16).setVisible(false);
+  }
 
-    // A lista de compras é formada por produtos individuais, não apenas setores.
+  private updateWorker(dt:number):void {
+    if(!this.market.stockerHired)return;
+    if(!this.worker){this.worker={sprite:this.add.sprite(STOCK_DOOR.x,STOCK_DOOR.y,'stocker').setOrigin(.5,1).setScale(.66),parcel:this.add.image(STOCK_DOOR.x,STOCK_DOOR.y,'parcel').setDisplaySize(15,13).setVisible(false),x:STOCK_DOOR.x,y:STOCK_DOOR.y,path:[],index:0,job:null,phase:'idle',timer:0};}
+    const w=this.worker;
+    if(this.market.phase!=='open'&&this.market.phase!=='closing'){
+      w.phase='idle';w.job=null;w.path=[];w.index=0;w.x=STOCK_DOOR.x;w.y=STOCK_DOOR.y;w.parcel.setVisible(false);
+    }else if(w.phase==='idle'&&this.market.phase==='open'){
+      w.timer-=dt;
+      if(w.timer<=0){w.timer=2;const p=this.market.getAvailableItems().filter(p=>p.stock<=8&&p.reserve>0).sort((a,b)=>a.stock-b.stock)[0];
+        if(p){const shelf=this.market.getShelfForItem(p.id)!;const path=this.navigation.findPath({x:w.x,y:w.y},shelf.target);if(path.length){w.path=path;w.index=0;w.job=p.id;w.phase='out';w.parcel.setVisible(true);}}
+      }
+    }
+    let moving=false;let remaining=60*dt;
+    while(w.index<w.path.length&&remaining>0){const p=w.path[w.index];const dx=p.x-w.x,dy=p.y-w.y,d=Math.hypot(dx,dy);if(d<.01){w.index++;continue;}const step=Math.min(remaining,d);w.x+=dx/d*step;w.y+=dy/d*step;remaining-=step;moving=true;if(Math.abs(dx)>.1)w.sprite.setFlipX(dx<0);if(step===d)w.index++;}
+    if(w.phase==='out'&&w.index>=w.path.length){if(w.job)this.market.transferReserve(w.job,12);w.job=null;w.parcel.setVisible(false);w.phase='back';w.path=this.navigation.findPath({x:w.x,y:w.y},STOCK_DOOR);w.index=0;}
+    else if(w.phase==='back'&&w.index>=w.path.length){w.phase='idle';w.timer=1;}
+    if(moving&&!this.reducedMotion){if(!w.sprite.anims.isPlaying)w.sprite.play('stocker-walk');}else if(w.sprite.anims.isPlaying){w.sprite.stop();w.sprite.setTexture('stocker');}
+    w.sprite.setPosition(w.x,w.y).setDepth(w.y);w.parcel.setPosition(w.x+(w.sprite.flipX?-12:12),w.y-17).setDepth(w.y+1);
+  }
+
+  private spawnCustomer(): boolean {
+    const spawnPoint = ENTRANCE_SPAWNS[(this.nextCustomerId - 1) % ENTRANCE_SPAWNS.length];
     const availableProducts = this.market.getAvailableItems();
     const shuffled = Phaser.Utils.Array.Shuffle([...availableProducts]);
     const interestCount = Phaser.Math.Between(3, Math.min(8, availableProducts.length));
@@ -531,18 +494,46 @@ export class MarketScene extends Phaser.Scene {
 
     const sprite = this.add.sprite(MAP_ORIGIN + spawnPoint.x, MAP_ORIGIN + spawnPoint.y, key)
       .setOrigin(0.5, 1).setScale(NPC_SCALE).setDepth(MAP_ORIGIN + ENTRANCE.y);
+    const pickupPoint = BASKET_PICKUP_POINTS[(this.nextCustomerId - 1) % BASKET_PICKUP_POINTS.length];
     const customer: Customer = {
-      id: this.nextCustomerId++, sprite, key, bubble:null, basketItems:[], browseTimer:0,
-      shadow:this.add.ellipse(MAP_ORIGIN+spawnPoint.x,MAP_ORIGIN+spawnPoint.y,16,6,0x3d3429,.24).setDepth(MAP_ORIGIN+spawnPoint.y-1), x: spawnPoint.x, y: spawnPoint.y, path: [], pathIndex: 0,
-      speed: Phaser.Math.FloatBetween(22, 28), state: 'shopping', interests, interestIndex: 0,
-      budget: Phaser.Math.FloatBetween(34, 92), threshold: Phaser.Math.FloatBetween(5.5, 15.5),
-      basketTotal: 0, basketCount: 0, laneIndex: -1, waitTimer: 0, serviceTimer: 0,
-      serviceStarted: false, arrived: false, queueSlotIndex: 0,
-      destination: { ...spawnPoint }, walkPhase: 0, stuckTimer: 0, recoveryAttempts:0,
+      id: this.nextCustomerId++,
+      sprite,
+      key,
+      bubble: null,
+      basket: this.createBasketVisual(spawnPoint.x + 10, spawnPoint.y - 7),
+      basketItems: [],
+      browseTimer: 0,
+      shadow: this.add.ellipse(MAP_ORIGIN + spawnPoint.x, MAP_ORIGIN + spawnPoint.y, 16, 6, 0x3d3429, .24).setDepth(MAP_ORIGIN + spawnPoint.y - 1),
+      x: spawnPoint.x,
+      y: spawnPoint.y,
+      path: [],
+      pathIndex: 0,
+      speed: Phaser.Math.FloatBetween(34, 43),
+      state: 'gettingBasket',
+      interests,
+      interestIndex: 0,
+      budget: Phaser.Math.FloatBetween(34, 92),
+      threshold: Phaser.Math.FloatBetween(5.5, 15.5),
+      basketTotal: 0,
+      basketCount: 0,
+      laneIndex: -1,
+      waitTimer: 0,
+      serviceTimer: 0,
+      serviceStarted: false,
+      arrived: false,
+      queueSlotIndex: 0,
+      destination: { ...pickupPoint },
+      walkPhase: 0,
+      stuckTimer: 0,
+      recoveryAttempts: 0,
     };
     this.customers.push(customer);
-    this.showReaction(customer, 'Olá!', '#216b4e', true);
-    this.moveToShelf(customer);
+    this.showReaction(customer, 'Vou pegar uma cesta!', '#216b4e', true);
+    if (!this.setPath(customer, pickupPoint)) {
+      customer.basket.setVisible(true);
+      customer.state = 'shopping';
+      this.moveToShelf(customer);
+    }
     return true;
   }
 
@@ -582,6 +573,7 @@ export class MarketScene extends Phaser.Scene {
       customer.basketTotal += product.price;
       customer.basketCount += 1;
       customer.basketItems.push(product.id);
+      customer.basket.setTexture(`basket_${Math.min(4,customer.basketCount)}`);
       this.showReaction(customer, ['Boa escolha!','Vou levar!','Achei!'][customer.id%3], '#216b4e');
     } else {
       const reaction = product.stock <= 0 ? 'Acabou!' : (!affordable ? 'Sem orçamento' : 'Está caro!');
@@ -610,6 +602,7 @@ export class MarketScene extends Phaser.Scene {
     for (let i = 1; i < this.laneQueues.length; i += 1) {
       if (this.laneQueues[i].length < this.laneQueues[selectedLane].length) selectedLane = i;
     }
+    if(this.laneQueues[selectedLane].length>=QUEUE_CAPACITY){this.market.registerLostCustomer();this.showReaction(customer,'Fila cheia!', '#a43e39');this.beginLeaving(customer);return;}
     this.showReaction(customer, 'Hora de pagar!', '#395773', true);
     customer.state = 'queue';
     customer.queueSlotIndex = -1;
@@ -619,20 +612,7 @@ export class MarketScene extends Phaser.Scene {
     this.repositionLane(selectedLane);
   }
 
-  private queuePosition(laneIndex: number, index: number): Point2D {
-    const checkout = CHECKOUTS[laneIndex];
-    if (index === 0) return checkout.service;
-
-    // Filas em zigue-zague no corredor livre à direita dos balcões. Todas as posições
-    // ficam dentro do mapa e em células caminháveis, mesmo quando há muitos clientes.
-    const rows = [230, 262, 294, 326, 358, 390, 422, 454, 486];
-    const slot = index - 1;
-    const row = slot % rows.length;
-    const column = Math.floor(slot / rows.length);
-    const columns = laneIndex === 0 ? [430, 442] : [464, 476];
-    const x = columns[Math.min(column, columns.length - 1)];
-    return { x, y: rows[row] };
-  }
+  private queuePosition(laneIndex:number,index:number):Point2D {return queuePoint(laneIndex,index);}
 
   private repositionLane(laneIndex: number): void {
     const queue = this.laneQueues[laneIndex];
@@ -692,14 +672,19 @@ export class MarketScene extends Phaser.Scene {
   }
 
   private beginLeaving(customer: Customer): void {
-    if (customer.state === 'leaving') return;
+    if (customer.state === 'leaving'||customer.state==='returningBasket') return;
     for (const id of customer.basketItems) {
       const product = this.market.getItem(id);
-      if (product) product.stock = Math.min(product.maxStock,product.stock+1);
+      if(product){if(product.stock<product.maxStock)product.stock++;else product.reserve++;}
     }
     customer.basketItems = [];
-    customer.state = 'leaving'; customer.laneIndex = -1;
-    if (!this.setPath(customer, ENTRANCE)) this.removeCustomer(customer);
+    customer.basket.setTexture('basket_0');customer.laneIndex=-1;
+    customer.state='returningBasket';
+    if(!this.setPath(customer,BASKET_PICKUP_POINTS[customer.id%BASKET_PICKUP_POINTS.length]))this.exitCustomer(customer);
+  }
+  private exitCustomer(customer:Customer):void {
+    customer.basket.setVisible(false);customer.state='leaving';
+    if(!this.setPath(customer,ENTRANCE))this.removeCustomer(customer);
   }
 
   private setPath(customer: Customer, destination: Point2D): boolean {
@@ -717,6 +702,12 @@ export class MarketScene extends Phaser.Scene {
 
   private recoverStuckCustomer(customer: Customer): void {
     customer.stuckTimer = 0;
+    if (customer.state === 'gettingBasket') {
+      customer.basket.setVisible(true);
+      customer.state = 'shopping';
+      this.moveToShelf(customer);
+      return;
+    }
     if (customer.state === 'shopping') {
       this.market.addLog('Um cliente encontrou um corredor bloqueado e pulou para o próximo produto.');
       this.advanceInterest(customer);
@@ -735,16 +726,25 @@ export class MarketScene extends Phaser.Scene {
       if (laneIndex >= 0) this.repositionLane(laneIndex);
       return;
     }
+    if(customer.state==='returningBasket'){this.exitCustomer(customer);return;}
     this.removeCustomer(customer);
   }
 
   private moveCustomers(dt: number): void {
     for (const customer of [...this.customers]) {
       if (customer.pathIndex >= customer.path.length) {
-        this.poseCustomer(customer,false,dt);
+        this.poseCustomer(customer, false, dt);
         if (!customer.arrived) {
           customer.arrived = true;
-          if (customer.state === 'shopping') customer.browseTimer = Phaser.Math.FloatBetween(1.2,2.8);
+          if (customer.state === 'gettingBasket') {
+            customer.basket.setVisible(true);
+            customer.state = 'shopping';
+            this.showReaction(customer, 'Agora sim!', '#216b4e', true);
+            this.moveToShelf(customer);
+            continue;
+          }
+          if(customer.state==='returningBasket'){this.exitCustomer(customer);continue;}
+          if (customer.state === 'shopping') customer.browseTimer = Phaser.Math.FloatBetween(1.2, 2.8);
           else if (customer.state === 'leaving') { this.removeCustomer(customer); continue; }
         }
         if (customer.state === 'shopping' && customer.arrived) {
@@ -830,14 +830,19 @@ export class MarketScene extends Phaser.Scene {
     } else {
       if (sprite.anims.isPlaying) sprite.stop();
       if (sprite.texture.key !== customer.key) sprite.setTexture(customer.key);
-      customer.walkPhase += dt*.35;
-      const breathe = this.reducedMotion ? 0 : Math.sin(customer.walkPhase)*.008;
-      sprite.setScale(NPC_SCALE, NPC_SCALE*(1+breathe));
-      sprite.setRotation(!this.reducedMotion && customer.state==='shopping' ? Math.sin(customer.walkPhase)*.035 : 0);
+      customer.walkPhase += dt * .35;
+      const breathe = this.reducedMotion ? 0 : Math.sin(customer.walkPhase) * .008;
+      sprite.setScale(NPC_SCALE, NPC_SCALE * (1 + breathe));
+      sprite.setRotation(!this.reducedMotion && customer.state === 'shopping' ? Math.sin(customer.walkPhase) * .035 : 0);
     }
-    sprite.setPosition(MAP_ORIGIN+customer.x,MAP_ORIGIN+customer.y).setDepth(MAP_ORIGIN+customer.y);
-    customer.shadow.setPosition(sprite.x,sprite.y-1).setDepth(sprite.depth-1);
-    if (customer.bubble) customer.bubble.setPosition(Phaser.Math.Clamp(sprite.x,65,575),sprite.y-43);
+    sprite.setPosition(MAP_ORIGIN + customer.x, MAP_ORIGIN + customer.y).setDepth(MAP_ORIGIN + customer.y);
+    customer.shadow.setPosition(sprite.x, sprite.y - 1).setDepth(sprite.depth - 1);
+
+    const basketOffsetX = sprite.flipX ? -10 : 10;
+    const basketBob = moving && !this.reducedMotion ? Math.sin(customer.walkPhase * 4) * 1.2 : 0;
+    customer.basket.setPosition(sprite.x + basketOffsetX, sprite.y - 20 + basketBob).setDepth(sprite.depth + 1);
+
+    if (customer.bubble) customer.bubble.setPosition(Phaser.Math.Clamp(sprite.x, 32, MAP_WIDTH-32), sprite.y - 43);
   }
 
   private clearBubble(customer: Customer): void {
@@ -849,7 +854,7 @@ export class MarketScene extends Phaser.Scene {
   private removeCustomer(customer: Customer): void {
     const index = this.customers.indexOf(customer);
     if (index >= 0) this.customers.splice(index, 1);
-    this.clearBubble(customer); customer.shadow.destroy(); customer.sprite.destroy();
+    this.clearBubble(customer); customer.basket.destroy(); customer.shadow.destroy(); customer.sprite.destroy();
   }
 
   private showReaction(customer: Customer, message: string, color: string, optional = false): void {
@@ -857,7 +862,7 @@ export class MarketScene extends Phaser.Scene {
     if (this.customers.filter(c=>c.bubble).length>=3 && !customer.bubble) return;
     this.clearBubble(customer);
     this.dialogueCooldown = .3;
-    const text = this.add.text(Phaser.Math.Clamp(MAP_ORIGIN+customer.x,65,575), MAP_ORIGIN+customer.y-43, message, {
+    const text = this.add.text(Phaser.Math.Clamp(MAP_ORIGIN+customer.x,32,MAP_WIDTH-32), MAP_ORIGIN+customer.y-43, message, {
       fontFamily:'Arial, sans-serif', fontSize:'11px', color, fontStyle:'bold', backgroundColor:'#fff9e9', padding:{x:5,y:3}, resolution:2,
     }).setOrigin(.5,1).setDepth(1100);
     customer.bubble=text;

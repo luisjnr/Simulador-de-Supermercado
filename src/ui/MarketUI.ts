@@ -1,3 +1,4 @@
+import {MAP_WIDTH, MAP_HEIGHT, STOCK_ROOM, CHECKOUTS} from '../game/layout';
 import type Phaser from 'phaser';
 import { MarketManager, type DepartmentUpgradeId } from '../systems/economy/MarketManager';
 import type { MarketScene } from '../game/scenes/MarketScene';
@@ -19,6 +20,8 @@ export class MarketUI {
   private readonly modal: HTMLElement;
   private productSignature = '';
   private activitySignature = '';
+  private stockSignature = '';
+  private activeTab = ''; 
   private messageOverride: string | null = null;
   private messageTimeout: number | null = null;
 
@@ -113,6 +116,7 @@ export class MarketUI {
     const focusedProductInput = document.activeElement instanceof HTMLInputElement && document.activeElement.matches('[data-item-price], [data-restock-quantity]');
     if (!focusedProductInput) this.renderProduct(false);
     this.renderActivity();
+    this.renderStock();
     this.renderReport();
   }
 
@@ -126,23 +130,60 @@ export class MarketUI {
       button.type = 'button'; button.className = 'shelf-hit'; button.dataset.shelf = shelf.id;
       button.setAttribute('aria-label', `Consultar ${shelf.name}`);
       const r = shelf.rect;
-      Object.assign(button.style, { left: `${(64+r.x)/640*100}%`, top: `${(64+r.y)/640*100}%`, width: `${r.width/640*100}%`, height: `${r.height/640*100}%` });
+      Object.assign(button.style, { left: `${r.x/MAP_WIDTH*100}%`, top: `${r.y/MAP_HEIGHT*100}%`, width: `${r.width/MAP_WIDTH*100}%`, height: `${r.height/MAP_HEIGHT*100}%` });
       button.addEventListener('click', () => {
         this.game.events.emit('shelf-selected', shelf.id);
-        if (window.matchMedia('(max-width: 820px)').matches) byId('sector-panel').scrollIntoView({block:'start'});
+        this.openHudTab('sector');
+
       });
       layer.append(button);
     }
-    select.addEventListener('change', () => this.game.events.emit('shelf-selected', select.value));
-    byId('view-sector').addEventListener('click', () => byId('sector-panel').scrollIntoView({block:'start'}));
-    byId('back-to-map').addEventListener('click', () => byId('game-container').scrollIntoView({block:'start'}));
+    select.addEventListener('change', () => {this.game.events.emit('shelf-selected', select.value);this.openHudTab('sector');});
+    byId('view-sector').addEventListener('click', () => {
+      this.openHudTab('sector');
+
+    });
+    byId('back-to-map').addEventListener('click', () => {
+      this.openHudTab('');
+    });
     byId<HTMLInputElement>('dialogues-enabled').addEventListener('change', () => this.scene.setDialoguesEnabled(byId<HTMLInputElement>('dialogues-enabled').checked));
+    document.querySelectorAll<HTMLButtonElement>('.hud-tab-button').forEach((button) => {
+      button.addEventListener('click', () => this.openHudTab(this.activeTab===button.dataset.tab?'':button.dataset.tab ?? 'sector'));
+    });
     this.syncSectorControls();
+    this.openHudTab('');
+    byId('close-drawer').addEventListener('click',()=>this.openHudTab(''));
+    document.addEventListener('keydown',e=>{if(e.key==='Escape')this.openHudTab('');});
+    const addHit=(r:{x:number;y:number;width:number;height:number},label:string,tab:string)=>{const b=document.createElement('button');b.type='button';b.className='shelf-hit';b.setAttribute('aria-label',label);Object.assign(b.style,{left:`${r.x/MAP_WIDTH*100}%`,top:`${r.y/MAP_HEIGHT*100}%`,width:`${r.width/MAP_WIDTH*100}%`,height:`${r.height/MAP_HEIGHT*100}%`});b.addEventListener('click',()=>this.openHudTab(tab));layer.append(b);};
+    addHit(STOCK_ROOM,'Abrir estoque','stock');for(const c of CHECKOUTS)addHit(c.rect,'Gerenciar caixas','upgrades');
+    const stockSelect=byId<HTMLSelectElement>('stock-sector');for(const s of this.market.shelves)stockSelect.add(new Option(s.name,s.id));stockSelect.value='arroz';stockSelect.addEventListener('change',()=>this.renderStock(true));
+    byId('hire-stocker').addEventListener('click',()=>{const r=this.market.hireStocker();this.notify(r.message,!r.ok);this.renderStock(true);});
+    byId('stock-list').addEventListener('click',e=>{const b=(e.target as HTMLElement).closest<HTMLButtonElement>('button[data-reserve-item]');if(!b)return;const id=b.dataset.reserveItem!;const row=b.closest<HTMLElement>('.reserve-row')!;const n=Number(row.querySelector<HTMLInputElement>('input')!.value);const r=b.dataset.kind==='transfer'?this.market.manualTransfer(id):this.market.buyReserve(id,n);this.notify(r.message,!r.ok);this.renderStock(true);});
   }
 
   private syncSectorControls(): void {
     byId<HTMLSelectElement>('sector-select').value = this.selectedShelfId;
     byId('shelf-hit-layer').querySelectorAll<HTMLButtonElement>('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.shelf === this.selectedShelfId)));
+  }
+
+  private openHudTab(tab: string): void {
+    this.activeTab=tab; const panels=document.querySelector<HTMLElement>('.hud-panels')!;panels.hidden=!tab;
+    byId('drawer-title').textContent=({sector:'Produtos e preços',stock:'Estoque e reposição',upgrades:'Investimentos',activity:'Registro do dia'} as Record<string,string>)[tab]??'';
+    document.querySelectorAll<HTMLElement>('.hud-panel').forEach(p=>p.classList.toggle('is-active',p.dataset.panel===tab));
+    document.querySelectorAll<HTMLButtonElement>('.hud-tab-button').forEach(b=>{b.classList.toggle('is-active',b.dataset.tab===tab);b.setAttribute('aria-pressed',String(b.dataset.tab===tab));});
+    if(tab==='stock')this.renderStock(true);
+  }
+
+  private renderStock(force=false):void {
+    const all=this.market.shelves.flatMap(s=>s.products);byId('reserve-total').textContent=`${all.reduce((n,p)=>n+p.reserve,0)} un.`;
+    const hire=byId<HTMLButtonElement>('hire-stocker');hire.disabled=this.market.phase!=='preparation'||this.market.stockerHired||this.market.cash<this.market.stockerHireCost;hire.textContent=this.market.stockerHired?'Contratado':'¤ 240 · Contratar';
+    byId('stock-status').textContent=this.market.stockerHired?'Repositor ativo · salário diário ¤ 60.':'Sem repositor: transferências manuais antes de abrir.';
+    const shelf=this.market.getShelf(byId<HTMLSelectElement>('stock-sector').value);if(!shelf)return;
+    const list=byId('stock-list');const sig=JSON.stringify([shelf.id,shelf.unlocked,this.market.phase,this.market.phase==='preparation'?this.market.cash:0,shelf.products.map(p=>[p.stock,p.reserve])]);
+    if(!force&&(sig===this.stockSignature||list.contains(document.activeElement)))return;this.stockSignature=sig;
+    if(!shelf.unlocked){list.innerHTML='<p class="catalog-locked">Libere este setor em Melhorias.</p>';return;}
+    const saved=new Map(Array.from(list.querySelectorAll<HTMLInputElement>('input[data-reserve]'),i=>[i.dataset.reserve,i.value]));const prep=this.market.phase==='preparation';
+    list.innerHTML=shelf.products.map(p=>`<article class="reserve-row catalog-product"><div class="catalog-product-head"><strong>${this.escape(p.name)}</strong><span>¤ ${this.market.money(p.restockCost)}/un.</span></div><p>Gôndola: <b>${p.stock}/40</b> · Reserva: <b>${p.reserve}/120</b></p><div class="reserve-actions"><label>Quantidade <input type="number" data-reserve="${p.id}" min="1" max="${Math.max(0,120-p.reserve)}" value="${saved.get(p.id)||10}" ${prep&&p.reserve<120?'':'disabled'}></label><button class="catalog-restock-button" data-reserve-item="${p.id}" data-kind="buy" ${prep&&p.reserve<120&&this.market.cash>=p.restockCost?'':'disabled'}>Comprar</button><button class="catalog-restock-quick-button" data-reserve-item="${p.id}" data-kind="transfer" ${prep&&p.reserve>0&&p.stock<p.maxStock?'':'disabled'}>Transferir</button></div></article>`).join('');
   }
 
   private bindEvents(): void {
@@ -262,6 +303,7 @@ export class MarketUI {
   private performMainAction(): void {
     if (this.market.phase === 'preparation') {
       if (this.market.openMarket()) {
+        this.openHudTab('');
         this.game.events.emit('market-opened');
         this.game.events.emit('refresh-ui');
       }
