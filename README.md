@@ -1,6 +1,6 @@
 # Mercado Tycoon — Simulador de Supermercado
 
-Protótipo de jogo web 2D desenvolvido com **Phaser 4.2.1, TypeScript e Vite** (versão 0.7.11). O mapa é construído por código com elementos independentes e utiliza os sprites de NPC enviados como referência.
+Protótipo de jogo web 2D desenvolvido com **Phaser 4.2.1, TypeScript e Vite** (versão 0.8.0). O mapa é construído por código com elementos independentes e utiliza os sprites de NPC enviados como referência.
 
 ## Executar localmente
 
@@ -22,9 +22,18 @@ npm run preview
 
 O conteúdo de produção será gerado em `dist/` e pode ser publicado na Vercel como projeto Vite.
 
+## Novidades 0.8.0
+
+- Celular: toque direto nos móveis, seletor de setores, salto para o catálogo e botão de retorno ao mapa. Preços e estoque continuam editáveis somente na preparação.
+- Os controles do catálogo não são reconstruídos a cada atualização do relógio; a quantidade digitada é preservada ao atualizar o painel.
+- Dez ciclos de caminhada (oito quadros por personagem), movimento em repouso, pausas de compra, sombras e indicador animado de caixa. Balões de diálogo desativáveis no mapa; não há áudio gravado.
+- Ajustes discretos no piso, fachada interna e sinalização, mantendo o traçado original.
+- Validação de reposição, preços restaurados no reinício, estoque devolvido quando uma compra é abandonada e limite de tentativas de recuperação de rota.
+- `npm test` testa economia, navegação e três expedientes completos com camada visual simulada. `npm run build` verifica TypeScript e gera a distribuição em `dist/`. Testes de interface em dispositivos reais ainda são recomendados.
+
 ## Catálogo por setor — versão 0.7.0
 
-Cada setor contém **três produtos independentes**. Ao clicar em uma prateleira durante a preparação, o painel lateral mostra os três produtos daquele setor. Cada produto possui preço de venda, estoque, limite de estoque e custo de reposição próprios. O preço digitado é aplicado automaticamente quando o campo perde o foco (ou quando Enter é pressionado). O botão ↑10% aplica um reajuste rápido de 10%, e o botão + repõe até 10 unidades de cada SKU separadamente.
+Cada setor contém **três produtos independentes**. Ao tocar ou clicar em uma prateleira, o painel lateral mostra os três produtos daquele setor. Cada produto possui preço de venda, estoque, limite de estoque e custo de reposição próprios. O preço digitado é aplicado automaticamente quando o campo perde o foco (ou quando Enter é pressionado). O botão ↑10% aplica um reajuste rápido de 10%, e o botão + repõe até 10 unidades de cada SKU separadamente.
 
 | Setor | Produtos | Desbloqueio |
 |---|---|---|
@@ -47,7 +56,7 @@ Os itens essenciais começam com estoque. As demais seções ficam bloqueadas at
 - O NPC caminha até o setor do produto escolhido e toma a decisão de compra usando o preço e a necessidade daquele SKU: `U = (N / P) × E`.
 - Para comprar, o produto precisa ter estoque, caber no orçamento restante e atingir o limiar de utilidade do cliente.
 - Cada unidade comprada reduz o estoque daquele produto específico. O valor da compra entra no carrinho e é contabilizado no caixa.
-- Os NPCs atravessam uns aos outros; os obstáculos fixos do mapa continuam bloqueando a movimentação. A caminhada utiliza pequenos pulos procedurais.
+- Os NPCs atravessam uns aos outros; os obstáculos fixos do mapa continuam bloqueando a movimentação. A caminhada usa sprites com oito quadros, alternância de pernas, orientação horizontal e sombras. Os clientes param para escolher produtos e exibem balões contextuais.
 
 ## Ciclo e economia
 

@@ -52,6 +52,7 @@ const item = (id: string, name: string, price: number, restockCost: number, need
 });
 
 export class MarketManager {
+  private readonly initialPrices = new Map<string, number>();
   phase: MarketPhase = 'preparation';
   day = 1; cash = 1600; elapsedSeconds = 0;
   readonly dayDurationSeconds = 240;
@@ -115,6 +116,10 @@ export class MarketManager {
     },
   ];
 
+  constructor() {
+    for (const shelf of this.shelves) for (const product of shelf.products) this.initialPrices.set(product.id, product.price);
+  }
+
   get fixedCostsPerDay(): number { return this.rentPerDay + this.utilitiesPerDay + this.cashierSalaryPerDay * this.checkoutLanes; }
   get clockLabel(): string {
     const minutes = Math.min(14 * 60, (this.elapsedSeconds / this.dayDurationSeconds) * 14 * 60);
@@ -143,7 +148,7 @@ export class MarketManager {
   updatePrice(itemId: string, price: number): boolean {
     const product = this.getItem(itemId);
     const shelf = this.getShelfForItem(itemId);
-    if (this.phase !== 'preparation' || !product || !shelf?.unlocked || !Number.isFinite(price) || price <= 0 || price > 9999) return false;
+    if (this.phase !== 'preparation' || !product || !shelf?.unlocked || !Number.isFinite(price) || price < 0.1 || price > 9999) return false;
     product.price = Math.round(price * 100) / 100;
     this.addLog(`Preço de ${product.name.toLowerCase()} atualizado para ¤ ${this.money(product.price)}.`);
     return true;
@@ -155,6 +160,7 @@ export class MarketManager {
     if (this.phase !== 'preparation') return { ok: false, message: 'O mercado precisa estar fechado para repor o estoque.' };
     if (!product || !shelf) return { ok: false, message: 'Produto não encontrado.' };
     if (!shelf.unlocked) return { ok: false, message: `Libere o setor ${shelf.name.toLowerCase()} antes de repor o estoque.` };
+    if (!Number.isSafeInteger(quantity) || quantity < 1) return { ok: false, message: 'Informe uma quantidade inteira e positiva.' };
     const amount = Math.min(quantity, product.maxStock - product.stock);
     if (amount <= 0) return { ok: false, message: `${product.name} já está com estoque máximo.` };
     const cost = amount * product.restockCost;
@@ -230,7 +236,7 @@ export class MarketManager {
     this.redDays = 0; this.checkoutLanes = 1; this.report = null; this.log = [];
     this.shelves.forEach((shelf) => {
       shelf.unlocked = shelf.upgradeId === null;
-      shelf.products.forEach((product) => { product.stock = shelf.unlocked ? product.initialStock : 0; });
+      shelf.products.forEach((product) => { product.stock = shelf.unlocked ? product.initialStock : 0; product.price = this.initialPrices.get(product.id) ?? product.price; });
     });
     this.addLog('Novo supermercado iniciado. Desbloqueie novos setores para ampliar o catálogo.');
   }

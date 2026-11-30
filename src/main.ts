@@ -12,6 +12,8 @@ const config: Phaser.Types.Core.GameConfig = {
   parent: 'game-container',
   width: 640,
   height: 640,
+  // Toda interação usa controles DOM acessíveis, sem captura de toques pelo canvas.
+  input: { mouse: false, touch: false, keyboard: false, gamepad: false },
   backgroundColor: '#e9dfca',
   scene: [marketScene],
   render: {

@@ -8,18 +8,28 @@ const byId = <T extends HTMLElement>(id: string): T => {
   return element as T;
 };
 
+const setHtml = (element: HTMLElement, markup: string): void => {
+  if (element.dataset.lastMarkup === markup) return;
+  element.dataset.lastMarkup = markup;
+  element.innerHTML = markup;
+};
+
 export class MarketUI {
   private selectedShelfId = 'arroz';
   private readonly modal: HTMLElement;
+  private productSignature = '';
+  private activitySignature = '';
   private messageOverride: string | null = null;
   private messageTimeout: number | null = null;
 
   constructor(private readonly market: MarketManager, private readonly game: Phaser.Game, private readonly scene: MarketScene) {
     this.modal = byId('report-modal');
+    this.createSectorControls();
     this.bindEvents();
     this.game.events.on('refresh-ui', () => this.refresh());
     this.game.events.on('shelf-selected', (id: string) => {
       this.selectedShelfId = id;
+      this.syncSectorControls();
       this.renderProduct(true);
       this.refresh();
     });
@@ -49,12 +59,12 @@ export class MarketUI {
     byId('phase-label').className = `phase-chip phase-${phase}`;
     const live = byId('live-indicator');
     live.className = `live-indicator ${phase === 'open' ? 'is-live' : ''}`;
-    live.innerHTML = `<span></span> ${phase === 'open' ? 'SIMULAÇÃO AO VIVO' : phase === 'closing' ? 'FECHANDO O MERCADO' : 'MERCADO FECHADO'}`;
+    setHtml(live, `<span></span> ${phase === 'open' ? 'SIMULAÇÃO AO VIVO' : phase === 'closing' ? 'FECHANDO O MERCADO' : 'MERCADO FECHADO'}`);
 
     const action = byId<HTMLButtonElement>('phase-action');
     const reportAction = byId<HTMLButtonElement>('report-action');
     action.disabled = phase === 'open' || phase === 'closing';
-    action.innerHTML = phase === 'preparation' ? 'Abrir mercado <span>→</span>' : phase === 'report' ? 'Avançar dia <span>→</span>' : phase === 'gameover' ? 'Reiniciar simulação <span>↻</span>' : phase === 'closing' ? 'Finalizando atendimento…' : 'Mercado aberto';
+    setHtml(action, phase === 'preparation' ? 'Abrir mercado <span>→</span>' : phase === 'report' ? 'Avançar dia <span>→</span>' : phase === 'gameover' ? 'Reiniciar simulação <span>↻</span>' : phase === 'closing' ? 'Finalizando atendimento…' : 'Mercado aberto');
     reportAction.textContent = phase === 'gameover' ? 'Reiniciar simulação' : 'Avançar para o próximo dia →';
     reportAction.disabled = false;
     byId('market-message').textContent = this.messageOverride ?? this.messageForPhase(phase);
@@ -77,9 +87,9 @@ export class MarketUI {
       const unlocked = this.market.isUpgradeUnlocked(upgrade.id);
       const cost = this.market.getUpgradeCost(upgrade.id);
       button.disabled = !editable || unlocked || this.market.cash < cost;
-      button.innerHTML = unlocked
+      setHtml(button, unlocked
         ? '<b>LIBERADO</b><small>SETOR ATIVO</small>'
-        : `<b>¤ ${this.market.money(cost)}</b><small>LIBERAR</small>`;
+        : `<b>¤ ${this.market.money(cost)}</b><small>LIBERAR</small>`);
     }
 
     const selectedShelf = this.market.getShelf(this.selectedShelfId);
@@ -94,16 +104,45 @@ export class MarketUI {
     byId('upgrade-note').textContent = `${this.market.checkoutLanes} caixa(s) · Lanches/Bebidas ${normalUnlocked ? '✓' : '—'} · Premium ${premiumUnlocked ? '✓' : '—'} · Padaria ${bakeryUnlocked ? '✓' : '—'} · Laticínios ${yogurtUnlocked ? '✓' : '—'} · Carnes ${freezerUnlocked ? '✓' : '—'} · Sorvetes ${icecreamUnlocked ? '✓' : '—'}`;
 
     const hireLabel = byId('hire-button');
-    hireLabel.innerHTML = this.market.checkoutLanes >= this.market.maxCheckoutLanes ? '<b>COMPLETO</b><small>2 / 2 CAIXAS</small>' : '<b>¤ 320</b><small>CONTRATAR</small>';
+    setHtml(hireLabel, this.market.checkoutLanes >= this.market.maxCheckoutLanes ? '<b>COMPLETO</b><small>2 / 2 CAIXAS</small>' : '<b>¤ 320</b><small>CONTRATAR</small>');
     const normalButton = byId<HTMLButtonElement>('unlock-normal-button');
-    normalButton.innerHTML = normalUnlocked ? '<b>LIBERADO</b><small>SETOR ATIVO</small>' : `<b>¤ ${this.market.money(this.market.getUpgradeCost('normal'))}</b><small>LIBERAR</small>`;
+    setHtml(normalButton, normalUnlocked ? '<b>LIBERADO</b><small>SETOR ATIVO</small>' : `<b>¤ ${this.market.money(this.market.getUpgradeCost('normal'))}</b><small>LIBERAR</small>`);
     const premiumButton = byId<HTMLButtonElement>('unlock-premium-button');
-    premiumButton.innerHTML = premiumUnlocked ? '<b>LIBERADO</b><small>SETOR ATIVO</small>' : `<b>¤ ${this.market.money(this.market.getUpgradeCost('premium'))}</b><small>LIBERAR</small>`;
+    setHtml(premiumButton, premiumUnlocked ? '<b>LIBERADO</b><small>SETOR ATIVO</small>' : `<b>¤ ${this.market.money(this.market.getUpgradeCost('premium'))}</b><small>LIBERAR</small>`);
 
     const focusedProductInput = document.activeElement instanceof HTMLInputElement && document.activeElement.matches('[data-item-price], [data-restock-quantity]');
     if (!focusedProductInput) this.renderProduct(false);
     this.renderActivity();
     this.renderReport();
+  }
+
+  private createSectorControls(): void {
+    const layer = byId('shelf-hit-layer');
+    const select = byId<HTMLSelectElement>('sector-select');
+    for (const shelf of this.market.shelves) {
+      const option = new Option(shelf.name, shelf.id);
+      select.add(option);
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'shelf-hit'; button.dataset.shelf = shelf.id;
+      button.setAttribute('aria-label', `Consultar ${shelf.name}`);
+      const r = shelf.rect;
+      Object.assign(button.style, { left: `${(64+r.x)/640*100}%`, top: `${(64+r.y)/640*100}%`, width: `${r.width/640*100}%`, height: `${r.height/640*100}%` });
+      button.addEventListener('click', () => {
+        this.game.events.emit('shelf-selected', shelf.id);
+        if (window.matchMedia('(max-width: 820px)').matches) byId('sector-panel').scrollIntoView({block:'start'});
+      });
+      layer.append(button);
+    }
+    select.addEventListener('change', () => this.game.events.emit('shelf-selected', select.value));
+    byId('view-sector').addEventListener('click', () => byId('sector-panel').scrollIntoView({block:'start'}));
+    byId('back-to-map').addEventListener('click', () => byId('game-container').scrollIntoView({block:'start'}));
+    byId<HTMLInputElement>('dialogues-enabled').addEventListener('change', () => this.scene.setDialoguesEnabled(byId<HTMLInputElement>('dialogues-enabled').checked));
+    this.syncSectorControls();
+  }
+
+  private syncSectorControls(): void {
+    byId<HTMLSelectElement>('sector-select').value = this.selectedShelfId;
+    byId('shelf-hit-layer').querySelectorAll<HTMLButtonElement>('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.shelf === this.selectedShelfId)));
   }
 
   private bindEvents(): void {
@@ -131,12 +170,20 @@ export class MarketUI {
       const itemId = target.dataset.itemPrice;
       if (!itemId) return;
       const value = Number(target.value);
+      const product = this.market.getItem(itemId);
+      if (!product) return;
       if (!this.market.updatePrice(itemId, value)) {
-        this.notify('Informe um preço válido maior que zero.', true);
-        this.renderProduct(true);
+        this.notify('Informe um preço entre 0,10 e 9.999,00.', true, false);
       } else {
         this.notify('Preço aplicado automaticamente.', false, false);
       }
+      target.value = product.price.toFixed(2);
+      const row = target.closest('[data-product-row]');
+      const minus = row?.querySelector<HTMLButtonElement>('[data-action="decrease-price"]');
+      const plus = row?.querySelector<HTMLButtonElement>('[data-action="increase-price"]');
+      if (minus) minus.disabled = this.market.phase !== 'preparation' || product.price <= 0.1;
+      if (plus) plus.disabled = this.market.phase !== 'preparation' || product.price >= 9999;
+      this.productSignature = this.getProductSignature();
     });
 
     productList.addEventListener('keydown', (event) => {
@@ -171,8 +218,8 @@ export class MarketUI {
         }
       } else if (button.dataset.action === 'restock-selected') {
         const quantityInput = productList.querySelector<HTMLInputElement>(`[data-restock-quantity="${CSS.escape(itemId)}"]`);
-        const quantity = quantityInput ? Math.floor(Number(quantityInput.value)) : 0;
-        if (!Number.isFinite(quantity) || quantity < 1) {
+        const quantity = quantityInput ? Number(quantityInput.value) : 0;
+        if (!Number.isSafeInteger(quantity) || quantity < 1) {
           this.notify('Informe uma quantidade válida para a reposição.', true);
         } else {
           const result = this.market.restock(itemId, quantity);
@@ -232,6 +279,11 @@ export class MarketUI {
     }
   }
 
+  private getProductSignature(): string {
+    const shelf = this.market.getShelf(this.selectedShelfId) ?? this.market.shelves[0];
+    return JSON.stringify([shelf.id, shelf.unlocked, this.market.phase, this.market.phase === 'preparation' ? this.market.cash : null, shelf.products.map(p => [p.price,p.stock])]);
+  }
+
   private renderProduct(force: boolean): void {
     const shelf = this.market.getShelf(this.selectedShelfId) ?? this.market.shelves[0];
     byId('shelf-number').textContent = String(this.market.shelves.indexOf(shelf) + 1).padStart(2, '0');
@@ -243,6 +295,10 @@ export class MarketUI {
     category.className = `category-pill ${shelf.unlocked ? (shelf.category === 'Luxo' ? 'luxo' : shelf.category.toLowerCase()) : 'locked'}`;
 
     const list = byId('product-list');
+    const signature = this.getProductSignature();
+    if (!force && signature === this.productSignature) return;
+    this.productSignature = signature;
+    const quantities = new Map(Array.from(list.querySelectorAll<HTMLInputElement>('[data-restock-quantity]'), el => [el.dataset.restockQuantity, Number(el.value)]));
     if (!shelf.unlocked) {
       list.innerHTML = '<div class="catalog-locked">🔒 Setor bloqueado<br><span>Compre a melhoria para liberar os três produtos deste setor.</span></div>';
       return;
@@ -253,7 +309,7 @@ export class MarketUI {
       const stockLabel = product.stock <= 4 ? 'CRÍTICO' : product.stock <= 10 ? 'BAIXO' : 'REGULAR';
       const stockClass = product.stock <= 4 ? 'stock-critical' : product.stock <= 10 ? 'stock-low' : '';
       const availableStock = Math.max(0, product.maxStock - product.stock);
-      const restockQty = Math.min(1, availableStock);
+      const restockQty = Math.min(Math.max(1, quantities.get(product.id) || 1), availableStock);
       const restockTotal = restockQty * product.restockCost;
       const quickRestockQty = Math.min(10, availableStock);
       const quickRestockTotal = quickRestockQty * product.restockCost;
@@ -338,6 +394,9 @@ export class MarketUI {
 
   private renderActivity(): void {
     const container = byId('activity-list');
+    const signature = JSON.stringify(this.market.log);
+    if (signature === this.activitySignature) return;
+    this.activitySignature = signature;
     if (!this.market.log.length) {
       container.innerHTML = '<div class="empty-activity"><span>◇</span><p>Nenhuma atividade ainda.<br/>Abra o mercado para começar.</p></div>';
       return;
@@ -375,7 +434,7 @@ export class MarketUI {
 
   private messageForPhase(phase: string): string {
     const messages: Record<string, string> = {
-      preparation: 'Clique em um setor para gerenciar os três produtos. Cada item possui preço e estoque próprios.',
+      preparation: 'Toque ou clique em um setor para gerenciar os três produtos. Cada item possui preço e estoque próprios.',
       open: 'Clientes circulando e escolhendo produtos individuais. Preços e estoques ficam bloqueados.',
       closing: 'O expediente terminou. Os clientes restantes estão finalizando o atendimento.',
       report: 'Dia encerrado. Analise o resultado e prepare o próximo expediente.',
@@ -389,10 +448,13 @@ export class MarketUI {
     const target = byId('market-message');
     target.textContent = message;
     target.classList.toggle('message-error', error);
+    const status = byId('catalog-feedback');
+    status.textContent = message; status.classList.toggle('message-error',error);
     if (refresh) this.refresh();
     if (this.messageTimeout !== null) window.clearTimeout(this.messageTimeout);
     this.messageTimeout = window.setTimeout(() => {
       this.messageOverride = null;
+      status.textContent = ''; status.classList.remove('message-error');
       target.classList.remove('message-error');
       this.messageTimeout = null;
       this.refresh();

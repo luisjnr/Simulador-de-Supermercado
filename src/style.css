@@ -72,8 +72,8 @@ h1,h2,h3,p { margin: 0; }
 .live-indicator.is-live span { background: #4ac18c; box-shadow: 0 0 0 4px rgba(74,193,140,.1); animation: pulse 1.6s infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 7px rgba(74,193,140,0); } }
 .game-stage { padding: 0 15px 12px; background: #18253a; }
-#game-container { width: min(100%, 640px); aspect-ratio: 1; margin: 0 auto; background: #e9dfca; border: 1px solid rgba(255,255,255,.14); border-radius: 7px; overflow: hidden; box-shadow: 0 8px 25px rgba(0,0,0,.2); touch-action: manipulation; }
-#game-container canvas { display: block; width: 100% !important; height: 100% !important; image-rendering: pixelated; }
+#game-container { width: min(100%, 640px); aspect-ratio: 1; margin: 0 auto; background: #e9dfca; border: 1px solid rgba(255,255,255,.14); border-radius: 7px; overflow: hidden; box-shadow: 0 8px 25px rgba(0,0,0,.2); touch-action: pan-y; position: relative; }
+#game-container canvas { display: block; position:absolute; inset:0; image-rendering: pixelated; touch-action: pan-y; }
 .stage-caption { max-width: 640px; margin: 0 auto; display: flex; align-items: center; gap: 17px; padding: 9px 1px 0; color: #8595ab; font-size: 9px; }
 .stage-caption > span { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .legend-dot { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
@@ -259,3 +259,24 @@ h1,h2,h3,p { margin: 0; }
 .catalog-locked { padding: 22px 12px; border: 1px dashed rgba(244,184,68,.22); border-radius: 8px; color: #d8b76d; text-align: center; font-size: 11px; line-height: 1.8; }
 .catalog-locked span { color: #8595ab; font-size: 9px; }
 @media (max-width: 820px) { .product-card { grid-row: auto; } }
+
+/* O mapa usa controles HTML nativos sobre as coordenadas lógicas do canvas. */
+#shelf-hit-layer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.shelf-hit { position: absolute; pointer-events: auto; padding: 0; border: 0; background: transparent; touch-action: pan-y; border-radius: 3px; }
+.shelf-hit:hover { background: rgba(255,219,129,.08); }
+.shelf-hit:focus-visible { outline: 3px solid #fff3bd; outline-offset: 1px; }
+.map-tools { max-width:640px; margin:12px auto 0; display:flex; flex-wrap:wrap; gap:8px; align-items:center; color:#aebed1; font-size:12px; }
+.map-tools select, .map-tools button, .back-map { min-height:40px; background:#263953; color:#f5e8c9; border:1px solid #52617a; border-radius:7px; padding:7px 10px; font:inherit; }
+.map-tools select { flex:1; min-width:0; }
+.map-tools button { color:#f4c66e; font-weight:700; }
+.dialogue-toggle { display:flex; align-items:center; gap:7px; min-height:36px; cursor:pointer; }
+.dialogue-toggle input { accent-color:#eeb94f; width:17px; height:17px; }
+.back-map { display:none; margin-bottom:12px; }
+#sector-panel, #game-container { scroll-margin-top:12px; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid #f4c66e; outline-offset:2px; }
+@media (max-width:820px) { .back-map { display:block; width:100%; } .map-tools button,.map-tools select,.back-map { min-height:44px; } .catalog-action,.catalog-restock-button,.catalog-restock-quick-button,.buy-button { min-height:44px; } .catalog-price input,.catalog-quantity-input-wrap input { font-size:16px; } .map-tools > label:first-child { width:100%; } }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; scroll-behavior:auto!important; } }
+
+#catalog-feedback:not(:empty) { margin:10px 0; padding:9px 10px; border:1px solid rgba(74,193,140,.25); border-radius:6px; color:#9de4bc; background:#233b3b; font-size:12px; }
+/* Feedback sem deslocar o botão no instante do toque (inclusive ao sair do input). */
+#catalog-feedback:not(:empty) { position:fixed; bottom:max(14px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); z-index:20; width:max-content; max-width:calc(100vw - 28px); margin:0; box-shadow:0 4px 18px #0005; pointer-events:none; }

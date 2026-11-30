@@ -34,7 +34,12 @@ const CHECKOUTS = [
 
 interface Customer {
   id: number;
-  sprite: Phaser.GameObjects.Image;
+  sprite: Phaser.GameObjects.Sprite;
+  shadow: Phaser.GameObjects.Ellipse;
+  bubble: Phaser.GameObjects.Text | null;
+  basketItems: string[];
+  browseTimer: number;
+  key: string;
   x: number;
   y: number;
   path: Point2D[];
@@ -56,6 +61,7 @@ interface Customer {
   destination: Point2D;
   walkPhase: number;
   stuckTimer: number;
+  recoveryAttempts: number;
 }
 
 export class MarketScene extends Phaser.Scene {
@@ -74,6 +80,10 @@ export class MarketScene extends Phaser.Scene {
   private daySpawned = 0;
   private uiTimer = 0;
   private readonly queueToleranceSeconds = 65;
+  private dialoguesEnabled = true;
+  private dialogueCooldown = 0;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private readonly cashierLights: Phaser.GameObjects.Arc[] = [];
   private readonly cashierVisuals: Phaser.GameObjects.Container[] = [];
 
   constructor(market: MarketManager) {
@@ -82,16 +92,19 @@ export class MarketScene extends Phaser.Scene {
   }
 
   preload(): void {
-    for (const key of NPC_KEYS) this.load.image(key, `/assets/npcs/${key}.png`);
+    for (const key of NPC_KEYS) {
+      this.load.image(key, `/assets/npcs/${key}.png`);
+      this.load.spritesheet(`${key}_walk`, `/assets/npcs/${key}_walk.png`, { frameWidth:64, frameHeight:64 });
+    }
     this.load.image('checkout_station', '/assets/checkout/cashier_station.png');
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor('#24362f');
+    this.cameras.main.setBackgroundColor('#203830');
     this.drawStoreEnvironment();
     this.shelfGraphics = this.add.graphics().setDepth(2);
     this.refreshShelfGraphics();
-    this.createShelfZones();
+    for (const key of NPC_KEYS) this.anims.create({ key:`${key}-walk`, frames:this.anims.generateFrameNumbers(`${key}_walk`, {start:0,end:7}), frameRate:12, repeat:-1 });
     this.selectionGraphics = this.add.graphics().setDepth(5);
     this.drawSelection();
     this.syncLanes();
@@ -114,6 +127,12 @@ export class MarketScene extends Phaser.Scene {
     const realDt = Math.min(delta / 1000, 0.05);
     const simDt = realDt * SIMULATION_SPEED;
     this.syncLanes();
+    this.dialogueCooldown = Math.max(0, this.dialogueCooldown-realDt);
+    this.cashierLights.forEach((light,i) => {
+      const busy = this.laneQueues[i]?.[0]?.serviceStarted;
+      light.setFillStyle(busy ? 0xffc65e : this.market.phase === 'open' ? 0x67e4aa : 0x71817b);
+      light.setAlpha(busy && !this.reducedMotion ? 0.75+0.25*Math.sin(_time/150) : 1);
+    });
 
     if (this.market.phase === 'open') {
       this.market.elapsedSeconds += simDt;
@@ -151,6 +170,11 @@ export class MarketScene extends Phaser.Scene {
     }
   }
 
+  setDialoguesEnabled(enabled: boolean): void {
+    this.dialoguesEnabled = enabled;
+    if (!enabled) for (const customer of this.customers) this.clearBubble(customer);
+  }
+
   getActiveCustomerCount(): number { return this.customers.length; }
   getQueueLength(): number { return this.laneQueues.reduce((sum, lane) => sum + lane.length, 0); }
   getDailySpawnProgress(): { spawned: number; target: number } {
@@ -175,7 +199,7 @@ export class MarketScene extends Phaser.Scene {
     // Piso quadriculado em tons quentes, com rejunte pixelado.
     for (let y = 35, row = 0; y < 492; y += 32, row += 1) {
       for (let x = 21, col = 0; x < 492; x += 32, col += 1) {
-        const color = (row + col) % 2 === 0 ? 0xe8d3b5 : 0xdfc4a2;
+        const color = (row + col) % 2 === 0 ? 0xe7d8be : 0xe1ceb0;
         this.rect(g, x, y, Math.min(32, 492 - x), Math.min(32, 492 - y), color);
         this.outline(g, x, y, Math.min(32, 492 - x), Math.min(32, 492 - y), 0xc5a783, 0.72);
         this.rect(g, x + 2, y + 2, 2, 2, 0xf2e2c9, 0.65);
@@ -202,6 +226,21 @@ export class MarketScene extends Phaser.Scene {
       fontFamily: 'Arial, sans-serif', fontSize: '7px', color: '#694719', fontStyle: 'bold',
     }).setOrigin(0.5).setDepth(2);
 
+    // Detalhes de arquitetura, sem alterar as áreas caminháveis.
+    for (const x of [34, 150, 266, 382]) {
+      this.rect(g,x,23,88,9,0x203e34);
+      this.rect(g,x+3,25,82,4,0x80b7ad);
+      this.rect(g,x+43,24,2,6,0x355e55);
+    }
+    for (const x of [30, 470]) {
+      this.rect(g,x,469,12,11,0x8c6545);
+      this.rect(g,x+2,464,8,8,0x3e784b);
+      this.rect(g,x-1,460,7,8,0x66a65a);
+      this.rect(g,x+7,461,7,7,0x4e8c4d);
+    }
+    // Faixa de circulação e sinalização de saída.
+    for (let y=198;y<454;y+=24) this.rect(g,275,y,2,10,0xb49a76,.6);
+    this.add.text(MAP_ORIGIN+256,MAP_ORIGIN+13,'M E R C A D O   T Y C O O N',{fontFamily:'Arial',fontSize:'8px',fontStyle:'bold',color:'#fff5d8'}).setOrigin(.5).setDepth(1);
     // Setores desenhados a partir do catálogo; a parede superior permanece contínua,
     // sem porta ou identificação de STAFF.
     // As antigas marcações de piso dos caixas foram removidas para não deixar
@@ -400,20 +439,6 @@ export class MarketScene extends Phaser.Scene {
     g.strokeRect(MAP_ORIGIN + x, MAP_ORIGIN + y, w, h);
   }
 
-  private createShelfZones(): void {
-    for (const shelf of this.market.shelves) {
-      const { x, y, width, height } = shelf.rect;
-      const zone = this.add.zone(MAP_ORIGIN + x + width / 2, MAP_ORIGIN + y + height / 2, width, height).setInteractive();
-      zone.setDepth(8);
-      zone.on('pointerdown', () => {
-        if (this.market.phase !== 'preparation') return;
-        this.selectedShelfId = shelf.id;
-        this.drawSelection();
-        this.game.events.emit('shelf-selected', shelf.id);
-      });
-    }
-  }
-
   private drawSelection(): void {
     if (!this.selectionGraphics) return;
     this.selectionGraphics.clear();
@@ -455,7 +480,9 @@ export class MarketScene extends Phaser.Scene {
         backgroundColor: '#fff0cd', padding: { x: 3, y: 2 },
       },
     ).setOrigin(0.5);
-    visual.add([station, label]);
+    const light = this.add.circle(MAP_ORIGIN+checkout.cashierX+29,MAP_ORIGIN+108,3,0x71817b).setStrokeStyle(1,0x243b35);
+    this.cashierLights.push(light);
+    visual.add([station, label, light]);
     this.cashierVisuals.push(visual);
   }
 
@@ -467,9 +494,10 @@ export class MarketScene extends Phaser.Scene {
   }
 
   private resetSimulation(): void {
-    for (const customer of this.customers) customer.sprite.destroy();
+    for (const customer of [...this.customers]) this.removeCustomer(customer);
     this.customers.splice(0, this.customers.length);
     this.laneQueues = [[]];
+    this.dialogueCooldown = 0;
     this.spawnTimer = 0;
     this.daySpawnTarget = 0;
     this.daySpawned = 0;
@@ -501,17 +529,19 @@ export class MarketScene extends Phaser.Scene {
     const key = NPC_KEYS[this.nextNpcIndex % NPC_KEYS.length];
     this.nextNpcIndex += 1;
 
-    const sprite = this.add.image(MAP_ORIGIN + spawnPoint.x, MAP_ORIGIN + spawnPoint.y, key)
+    const sprite = this.add.sprite(MAP_ORIGIN + spawnPoint.x, MAP_ORIGIN + spawnPoint.y, key)
       .setOrigin(0.5, 1).setScale(NPC_SCALE).setDepth(MAP_ORIGIN + ENTRANCE.y);
     const customer: Customer = {
-      id: this.nextCustomerId++, sprite, x: spawnPoint.x, y: spawnPoint.y, path: [], pathIndex: 0,
+      id: this.nextCustomerId++, sprite, key, bubble:null, basketItems:[], browseTimer:0,
+      shadow:this.add.ellipse(MAP_ORIGIN+spawnPoint.x,MAP_ORIGIN+spawnPoint.y,16,6,0x3d3429,.24).setDepth(MAP_ORIGIN+spawnPoint.y-1), x: spawnPoint.x, y: spawnPoint.y, path: [], pathIndex: 0,
       speed: Phaser.Math.FloatBetween(22, 28), state: 'shopping', interests, interestIndex: 0,
       budget: Phaser.Math.FloatBetween(34, 92), threshold: Phaser.Math.FloatBetween(5.5, 15.5),
       basketTotal: 0, basketCount: 0, laneIndex: -1, waitTimer: 0, serviceTimer: 0,
       serviceStarted: false, arrived: false, queueSlotIndex: 0,
-      destination: { ...spawnPoint }, walkPhase: 0, stuckTimer: 0,
+      destination: { ...spawnPoint }, walkPhase: 0, stuckTimer: 0, recoveryAttempts:0,
     };
     this.customers.push(customer);
+    this.showReaction(customer, 'Olá!', '#216b4e', true);
     this.moveToShelf(customer);
     return true;
   }
@@ -551,9 +581,10 @@ export class MarketScene extends Phaser.Scene {
       customer.budget -= product.price;
       customer.basketTotal += product.price;
       customer.basketCount += 1;
-      this.showReaction(customer, '✓', '#238b54');
+      customer.basketItems.push(product.id);
+      this.showReaction(customer, ['Boa escolha!','Vou levar!','Achei!'][customer.id%3], '#216b4e');
     } else {
-      const reaction = product.stock <= 0 ? 'SEM' : (!affordable ? '¤' : '×');
+      const reaction = product.stock <= 0 ? 'Acabou!' : (!affordable ? 'Sem orçamento' : 'Está caro!');
       this.showReaction(customer, reaction, '#d34b45');
     }
     this.advanceInterest(customer);
@@ -579,7 +610,9 @@ export class MarketScene extends Phaser.Scene {
     for (let i = 1; i < this.laneQueues.length; i += 1) {
       if (this.laneQueues[i].length < this.laneQueues[selectedLane].length) selectedLane = i;
     }
+    this.showReaction(customer, 'Hora de pagar!', '#395773', true);
     customer.state = 'queue';
+    customer.queueSlotIndex = -1;
     customer.laneIndex = selectedLane;
     customer.waitTimer = 0;
     this.laneQueues[selectedLane].push(customer);
@@ -605,12 +638,13 @@ export class MarketScene extends Phaser.Scene {
     const queue = this.laneQueues[laneIndex];
     for (let index = 0; index < queue.length;) {
       const customer = queue[index];
+      if (customer.queueSlotIndex === index && (customer.arrived || customer.pathIndex < customer.path.length) && customer.state === 'queue') { index += 1; continue; }
       customer.queueSlotIndex = index;
       if (!this.setPath(customer, this.queuePosition(laneIndex, index))) {
         // Destinos de fila são pré-validados; esta proteção evita travamento caso o mapa mude.
         queue.splice(index, 1);
         this.market.registerLostCustomer();
-        this.showReaction(customer, '😢', '#d34b45');
+        this.showReaction(customer, 'Fila demorada!', '#a43e39');
         this.beginLeaving(customer);
         continue;
       }
@@ -628,7 +662,7 @@ export class MarketScene extends Phaser.Scene {
           queue.splice(index, 1);
           this.market.registerLostCustomer();
           this.market.addLog('Um cliente desistiu após esperar muito na fila.');
-          this.showReaction(customer, '😢', '#d34b45');
+          this.showReaction(customer, 'Fila demorada!', '#a43e39');
           this.beginLeaving(customer);
           this.repositionLane(laneIndex);
         }
@@ -641,13 +675,15 @@ export class MarketScene extends Phaser.Scene {
       }
       if (!first.serviceStarted) {
         first.serviceStarted = true;
+        this.showReaction(first, 'Pagando...', '#395773');
         first.serviceTimer = Math.max(1.8, first.basketCount * 1.7);
       }
       first.serviceTimer -= dt;
       if (first.serviceTimer <= 0) {
         this.market.addSale(first.basketTotal);
         this.market.addLog(`Compra finalizada: ¤ ${this.market.money(first.basketTotal)}.`);
-        this.showReaction(first, '😊', '#238b54');
+        first.basketItems = []; // Venda concluída: não devolver mercadoria.
+        this.showReaction(first, 'Obrigado! Até logo!', '#216b4e');
         queue.shift();
         this.beginLeaving(first);
         this.repositionLane(laneIndex);
@@ -657,6 +693,11 @@ export class MarketScene extends Phaser.Scene {
 
   private beginLeaving(customer: Customer): void {
     if (customer.state === 'leaving') return;
+    for (const id of customer.basketItems) {
+      const product = this.market.getItem(id);
+      if (product) product.stock = Math.min(product.maxStock,product.stock+1);
+    }
+    customer.basketItems = [];
     customer.state = 'leaving'; customer.laneIndex = -1;
     if (!this.setPath(customer, ENTRANCE)) this.removeCustomer(customer);
   }
@@ -668,6 +709,8 @@ export class MarketScene extends Phaser.Scene {
     customer.path = path;
     customer.pathIndex = 0;
     customer.arrived = false;
+    customer.browseTimer = 0;
+    customer.recoveryAttempts = 0;
     customer.stuckTimer = 0;
     return true;
   }
@@ -687,7 +730,7 @@ export class MarketScene extends Phaser.Scene {
         if (index >= 0) queue.splice(index, 1);
       }
       this.market.registerLostCustomer();
-      this.showReaction(customer, '😢', '#d34b45');
+      this.showReaction(customer, 'Fila demorada!', '#a43e39');
       this.beginLeaving(customer);
       if (laneIndex >= 0) this.repositionLane(laneIndex);
       return;
@@ -698,16 +741,20 @@ export class MarketScene extends Phaser.Scene {
   private moveCustomers(dt: number): void {
     for (const customer of [...this.customers]) {
       if (customer.pathIndex >= customer.path.length) {
-        customer.walkPhase = 0;
-        customer.sprite.setPosition(MAP_ORIGIN + customer.x, MAP_ORIGIN + customer.y);
+        this.poseCustomer(customer,false,dt);
         if (!customer.arrived) {
           customer.arrived = true;
-          if (customer.state === 'shopping') this.evaluateShelf(customer);
-          else if (customer.state === 'leaving') this.removeCustomer(customer);
+          if (customer.state === 'shopping') customer.browseTimer = Phaser.Math.FloatBetween(1.2,2.8);
+          else if (customer.state === 'leaving') { this.removeCustomer(customer); continue; }
+        }
+        if (customer.state === 'shopping' && customer.arrived) {
+          customer.browseTimer -= dt;
+          if (customer.browseTimer <= 0) this.evaluateShelf(customer);
         }
         continue;
       }
 
+      const previousX = customer.x;
       let distanceLeft = customer.speed * dt;
       let movedThisFrame = 0;
       let iterations = 0;
@@ -754,42 +801,66 @@ export class MarketScene extends Phaser.Scene {
         distanceLeft = Math.max(0, distanceLeft - moved);
       }
 
-      const bounce = customer.pathIndex < customer.path.length
-        ? Math.abs(Math.sin(customer.walkPhase)) * 2.2
-        : 0;
-      if (customer.pathIndex >= customer.path.length) customer.walkPhase = 0;
-      customer.sprite.setPosition(MAP_ORIGIN + customer.x, MAP_ORIGIN + customer.y - bounce)
-        .setDepth(MAP_ORIGIN + customer.y);
+      if (Math.abs(customer.x-previousX)>0.2) customer.sprite.setFlipX(customer.x<previousX);
+      this.poseCustomer(customer,movedThisFrame>0.05,dt);
 
       if (customer.pathIndex < customer.path.length) {
         customer.stuckTimer = movedThisFrame > 0.05 ? 0 : customer.stuckTimer + dt;
         if (customer.stuckTimer >= 1.25) {
-          if (!this.setPath(customer, customer.destination)) this.recoverStuckCustomer(customer);
+          const attempts = customer.recoveryAttempts + 1;
+          if (attempts >= 3 || !this.setPath(customer, customer.destination)) this.recoverStuckCustomer(customer);
+          else customer.recoveryAttempts = attempts;
           continue;
         }
       } else {
         customer.stuckTimer = 0;
+        customer.recoveryAttempts = 0;
       }
 
-      if (customer.pathIndex >= customer.path.length && !customer.arrived) {
-        customer.arrived = true;
-        if (customer.state === 'shopping') this.evaluateShelf(customer);
-        else if (customer.state === 'leaving') this.removeCustomer(customer);
-      }
+
     }
+  }
+
+  private poseCustomer(customer: Customer, moving: boolean, dt: number): void {
+    const sprite = customer.sprite;
+    if (moving && !this.reducedMotion) {
+      if (!sprite.anims.isPlaying) sprite.play(`${customer.key}-walk`);
+      sprite.setScale(NPC_SCALE * 4.6);
+      sprite.setRotation(0);
+    } else {
+      if (sprite.anims.isPlaying) sprite.stop();
+      if (sprite.texture.key !== customer.key) sprite.setTexture(customer.key);
+      customer.walkPhase += dt*.35;
+      const breathe = this.reducedMotion ? 0 : Math.sin(customer.walkPhase)*.008;
+      sprite.setScale(NPC_SCALE, NPC_SCALE*(1+breathe));
+      sprite.setRotation(!this.reducedMotion && customer.state==='shopping' ? Math.sin(customer.walkPhase)*.035 : 0);
+    }
+    sprite.setPosition(MAP_ORIGIN+customer.x,MAP_ORIGIN+customer.y).setDepth(MAP_ORIGIN+customer.y);
+    customer.shadow.setPosition(sprite.x,sprite.y-1).setDepth(sprite.depth-1);
+    if (customer.bubble) customer.bubble.setPosition(Phaser.Math.Clamp(sprite.x,65,575),sprite.y-43);
+  }
+
+  private clearBubble(customer: Customer): void {
+    if (!customer.bubble) return;
+    this.tweens.killTweensOf(customer.bubble);
+    customer.bubble.destroy(); customer.bubble=null;
   }
 
   private removeCustomer(customer: Customer): void {
     const index = this.customers.indexOf(customer);
     if (index >= 0) this.customers.splice(index, 1);
-    customer.sprite.destroy();
+    this.clearBubble(customer); customer.shadow.destroy(); customer.sprite.destroy();
   }
 
-  private showReaction(customer: Customer, message: string, color: string): void {
-    const text = this.add.text(MAP_ORIGIN + customer.x, MAP_ORIGIN + customer.y - 45, message, {
-      fontFamily: 'Arial, sans-serif', fontSize: '13px', color, fontStyle: 'bold',
-      backgroundColor: '#fffdf5', padding: { x: 4, y: 2 }, stroke: '#ffffff', strokeThickness: 1,
-    }).setOrigin(0.5).setDepth(1100);
-    this.tweens.add({ targets: text, y: text.y - 10, alpha: 0, duration: 850, onComplete: () => text.destroy() });
+  private showReaction(customer: Customer, message: string, color: string, optional = false): void {
+    if (!this.dialoguesEnabled || this.dialogueCooldown > 0 || (optional && customer.id%3!==1)) return;
+    if (this.customers.filter(c=>c.bubble).length>=3 && !customer.bubble) return;
+    this.clearBubble(customer);
+    this.dialogueCooldown = .3;
+    const text = this.add.text(Phaser.Math.Clamp(MAP_ORIGIN+customer.x,65,575), MAP_ORIGIN+customer.y-43, message, {
+      fontFamily:'Arial, sans-serif', fontSize:'11px', color, fontStyle:'bold', backgroundColor:'#fff9e9', padding:{x:5,y:3}, resolution:2,
+    }).setOrigin(.5,1).setDepth(1100);
+    customer.bubble=text;
+    this.tweens.add({targets:text,alpha:0,delay:900,duration:300,onComplete:()=>{if(customer.bubble===text) customer.bubble=null; text.destroy();}});
   }
 }
